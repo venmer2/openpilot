@@ -10,7 +10,8 @@ from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
-from openpilot.selfdrive.ui.onroad.cameraview import CameraView
+from openpilot.selfdrive.ui.onroad.cameraview import CameraView, color_curve
+from openpilot.selfdrive.ui.mici.onroad import gta_grade
 from openpilot.selfdrive.ui.onroad.tap_bar import TapBar, TAP_MAX_MOVE
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -50,6 +51,8 @@ TOP_VIEW_CENTER_Y, TOP_VIEW_CAM_HEIGHT, TOP_VIEW_CAM_BACK = 0.64, 4.3, 8.5  # a 
 SIDE_PEEK_S = 8.0
 SIDE_SWIPE_MIN_DX = 150  # px to the right, and mostly sideways
 SIDE_NO_PICTURE_S = 1.5  # no picture this long after the swipe: say so instead of showing nothing
+# the GTA grade works on the camera's own colors, like the shader did: no gamma first (as in mici/onroad/cameraview.py)
+RAW_COLOR = (color_curve(lambda c: c), 1.0)
 
 
 class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
@@ -59,6 +62,7 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     self._set_placeholder_color(BORDER_COLORS[UIStatus.DISENGAGED])
     self._top_view = None  # the comma four's top view (OnroadStyle 2), made on first use
     self._top_view_failed = False  # set if the top view ever errors; we fall back to the camera view
+    self._grade_failed = False  # set if the GTA grade (OnroadStyle 1) ever errors; plain camera after that
     self._press_pos: tuple[float, float] | None = None
     self._side_from, self._side_until = 0.0, 0.0  # the side camera peek (a swipe right), time.monotonic()
     self._side_views = None  # (right camera, left or only camera) views, made on first use
@@ -135,6 +139,14 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
       # Render the base camera view
       super()._render(self._content_rect)
 
+      # GTA-style grade (OnroadStyle 1) on the camera pixels, before any overlays, as on the comma four
+      if self.frame and self._stylized():
+        try:
+          self._apply_grade(self._content_rect)
+        except Exception:
+          cloudlog.exception("GTA grade failed, showing the plain camera")
+          self._grade_failed = True
+
       # Draw all UI overlays
       self.model_renderer.render(self._content_rect)
     AugmentedRoadViewSP.update_fade_out_bottom_overlay(self, self._content_rect)
@@ -160,6 +172,45 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     # the tap bar last, across the whole screen: over the sidebar too
     if self._tap_bar.is_open(time.monotonic()):
       self._tap_bar.draw(self._content_rect, ui_state.params, self._learned_ratio())
+
+  def _stylized(self) -> bool:
+    # GTA-style grade on the road cameras when the stylized view is on (never the driver camera)
+    return self.stream_type != VisionStreamType.VISION_STREAM_CABIN and ui_state.onroad_style == 1 and not self._grade_failed
+
+  def _frame_color(self):
+    if self._stylized():
+      return RAW_COLOR
+    return super()._frame_color()
+
+  def _frame_rect(self, rect):
+    """where CameraView._render drew the frame, the same math"""
+    transform = self._calc_frame_matrix(rect)
+    width, height = rect.width * transform[0, 0], rect.height * transform[1, 1]
+    return rl.Rectangle(rect.x + (rect.width - width) / 2 + transform[0, 2] * rect.width / 2,
+                        rect.y + (rect.height - height) / 2 + transform[1, 2] * rect.height / 2, width, height)
+
+  def _apply_grade(self, rect):
+    dst = self._frame_rect(rect)
+    scale = gui_app._scale
+    screen = rl.cpu.screen()
+    screen_h, screen_w = screen.shape[:2]
+    # the frame clipped to what's visible: this widget's rect (the scissor) and the screen
+    x0 = max(dst.x, rect.x) * scale
+    y0 = max(dst.y, rect.y) * scale
+    x1 = min(dst.x + dst.width, rect.x + rect.width) * scale
+    y1 = min(dst.y + dst.height, rect.y + rect.height) * scale
+    ix0, iy0 = max(0, int(round(x0))), max(0, int(round(y0)))
+    ix1, iy1 = min(screen_w, int(round(x1))), min(screen_h, int(round(y1)))
+    if ix1 <= ix0 or iy1 <= iy0:
+      return
+    # the screen's rows are bottom up: take the region top row first so the grade sees it as drawn
+    region = screen[screen_h - iy1:screen_h - iy0, ix0:ix1][::-1]
+    # the 3X screen is 2160x1080, ~4x the comma four's pixels: grade every other pixel and replicate,
+    # or the CPU grade alone would eat the frame budget (the camera picture is soft at this size anyway)
+    sub = region[::2, ::2]
+    gta_grade.apply(sub, (ix0 - dst.x * scale) / 2, (iy0 - dst.y * scale) / 2, dst.width * scale / 2, dst.height * scale / 2)
+    region[1::2, ::2] = sub[:region[1::2].shape[0]]
+    region[:, 1::2] = region[:, :region[:, 1::2].shape[1] * 2:2]
 
   def _handle_mouse_press(self, mouse_pos):
     self._press_pos = (mouse_pos.x, mouse_pos.y)
