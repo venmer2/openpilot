@@ -190,7 +190,8 @@ class UIStateSP:
     self.onroad_brightness = int(float(self.params.get("OnroadScreenOffBrightness", return_default=True)))
     self.onroad_brightness_timer_param = self.params.get("OnroadScreenOffTimer", return_default=True)
     self.rainbow_path = self.params.get_bool("RainbowMode")
-    self.onroad_style = int(self.params.get("OnroadStyle", return_default=True) or 0)
+    _onroad_style = self.params.get("OnroadStyle")  # unset (never chosen) means GTA on this branch
+    self.onroad_style = 1 if _onroad_style is None else int(_onroad_style)
     self.road_name_toggle = self.params.get_bool("RoadNameToggle")
     self.rocket_fuel = self.params.get_bool("RocketFuel")
     self.speed_limit_mode = self.params.get("SpeedLimitMode", return_default=True)

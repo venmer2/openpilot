@@ -108,7 +108,18 @@ class ExtrasLayout(Widget):
   def _build(self, items: dict[str, dict]) -> list:
     out: list = []
     for heading, keys in SECTIONS:
-      rows = [w for w in (self._row(items[k]) for k in keys if k in items) if w is not None]
+      rows = []
+      for k in keys:
+        if k not in items:
+          continue
+        try:
+          row = self._row(items[k])
+        except Exception:
+          # one bad row (e.g. an option param with no default and no value yet) must not kill the whole page
+          cloudlog.exception(f"extras: couldn't build row for {k}")
+          row = None
+        if row is not None:
+          rows.append(row)
       if rows:
         out.append(SectionHeader(heading))
         out += rows

@@ -45,7 +45,10 @@ class OptionControlSP(ItemAction):
           break
     else:
       value = self.params.get(self.param_key, return_default=True)
-      self.current_value = int(float(value) * 100.0) if self.use_float_scaling else int(value)
+      if value is None:  # param has no default and was never set (e.g. FixedSteerRatio)
+        self.current_value = min_value
+      else:
+        self.current_value = int(float(value) * 100.0) if self.use_float_scaling else int(value)
 
     # Initialize font and button styles
     self._font = gui_app.font(FontWeight.MEDIUM)
